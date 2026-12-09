@@ -1,0 +1,9 @@
+# Fibonacci chain (2D → 1D): sanity example. Periods p/q ≈ τ give p long + q short segments.
+hyperlattice: {preset: fibonacci, a_nd: 3.0}
+sites:
+  - {name: v, position: [0, 0], species: Al}
+windows: {shape: canonical, scale: {v: 1.0}}
+orders: ["3/2", "5/3", "8/5"]
+phason: {n_shifts: 3, mode: grid}
+constraints: {min_distance: {default: 1.0}}
+sampling: {n: 1}

@@ -1,0 +1,39 @@
+# Tsai-type cluster with off-lattice shells and cubic sub-orbit choices, screened by energy.
+# No CIF is used: shell offsets are hyperlattice vectors (lattice shells) or
+# hyperlattice symmetry axes + a radius (off-lattice shells). Which cubic (T_h)
+# sub-orbits of each shell an approximant occupies is enumerated
+# (`suborbits: enumerate`) and decided by `qcgen --screen`.
+# With a_nd = 7.448 Å the variant  M1{2};M5{1};M8{1};M6{1}  reproduces all 168
+# ordered sites of the Au–Al–Yb 1/1 (Ishimasa et al. 2011) exactly
+# (tests/test_variants.py); the CIF is only used there, as validation.
+hyperlattice: {preset: icosahedral, centering: P, a_nd: 7.448}
+decoration:
+  mode: dual
+  subgroup: cubic                          # sub-orbits under T_h (shared by all cubic approximants)
+  types: {}
+  clusters:
+    - name: tsai
+      centre: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+      od: qc
+      requires: [[-0.5, -0.5, -0.5, -0.5, -0.5, 0.5], [-0.5, -0.5, -0.5, -0.5, -0.5, -0.5]]
+      species: null
+      shells:
+        # off-lattice: direction = n-D symmetry axis (3-fold / 2-fold), radius in Å (list → enumerated)
+        - {name: dod, direction: [-0.5, -0.5, -0.5, -0.5, -0.5, 0.5], radius: [3.7, 3.85], species: [Au, Al]}  # 20
+        - {name: ico, offset: [0, 0, 0, 1, 0, 0], species: Yb}                                                # 12
+        - {name: M1,  offset: [0.5, -0.5, 0.5, -0.5, 0.5, 0], suborbits: enumerate, species: Au}             # 60 → 24+12+24
+        - {name: M6,  direction: [1, -1, 0, 0, 0, 0], radius: 5.77, suborbits: enumerate, species: Al}       # 30 → 6+24
+        - {name: M3,  offset: [0.5, -0.5, 0, 0.5, 0.5, -0.5], species: Au}                                  # RTH edge type
+        - {name: M5,  offset: [0.5, -0.5, 0.5, 0.5, 0.5, 0.5], suborbits: enumerate, species: Al}            # 20 → 8+12
+        - {name: glue, offset: [0.5, 0, 0.5, 0, 0.5, 0], suborbits: enumerate, species: Al}                  # 20 → 12+8
+windows: {boundary: auto}
+orders: ["1/1"]
+cell: conventional
+phason: {n_shifts: 0, symmetric: 0, cluster_centred: true}
+constraints: {min_distance: {default: 2.3}, max_atoms: 400}
+sampling: {n: 1}
+screening:
+  calculator: {kind: mace_mp, model: medium, device: cpu}   # or {kind: import, factory: "pkg.mod:make_calc"}
+  relax: {fmax: 0.1, steps: 150, cell: true}
+  group_by: [order]
+

@@ -1,0 +1,14 @@
+# Fast tests on every push; the slow literature benchmarks need licensed data and run locally.
+image: python:3.12-slim
+
+variables:
+  PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
+
+cache:
+  paths: [.cache/pip]
+
+test:
+  stage: test
+  script:
+    - pip install -e ".[test]"
+    - pytest -q -m "not slow"

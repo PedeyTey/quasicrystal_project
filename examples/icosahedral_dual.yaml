@@ -1,0 +1,25 @@
+# Tiling decoration from the hyperlattice alone (dual-face occupation domains).
+# Every occupied type gets the OD = perpendicular projection of its dual face,
+# so all atoms sit on ONE tiling: vertices (V), edge midpoints (E), rhombus face
+# centres (F), and centres of prolate/oblate rhombohedra (C_prolate/C_oblate).
+# List the types and their densities with:  qcgen examples/icosahedral_dual.yaml --types
+hyperlattice: {preset: icosahedral, centering: P, a_nd: 8.0}   # a_R = a_nd/√2 ≈ 5.66 Å
+decoration:
+  mode: dual
+  types:
+    V: {species: [Cd, Zn]}                 # tile vertices; species choices are enumerated
+    E: {species: Cd, scale: [0.7, 1.0]}    # edge midpoints; scale ≤ 1 only removes atoms (vacancies)
+    C_prolate:
+      species: null                        # the prolate centre itself stays empty …
+      points:                              # … but two atoms sit on its long (3-fold) body diagonal
+        - {along: long, t: 0.19, species: Yb}
+    # F and C_oblate are not listed = empty. (C_oblate centres are 1.59 Å from vertices.)
+windows: {boundary: auto}
+orders: ["1/1", "2/1"]
+cell: primitive
+phason: {n_shifts: 2, mode: random, seed: 0, symmetric: 2}
+constraints:
+  density: [0.01, 0.08]
+  min_distance: {default: 2.5}
+  max_atoms: 1200
+sampling: {method: lhs, n: 3, seed: 0}

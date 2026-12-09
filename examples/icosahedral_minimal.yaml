@@ -1,0 +1,21 @@
+# Minimal icosahedral spec: a 6D P lattice, two site classes (vertex, body centre),
+# canonical (rhombic triacontahedral) windows whose linear scales are sampled.
+# Illustrative only: a real Tsai-type decoration needs more site classes
+# (e.g. edge/face centres) and fitted windows.
+hyperlattice: {preset: icosahedral, centering: P, a_nd: 8.0}   # rhombohedron edge a_nd/√2 ≈ 5.66 Å
+sites:
+  - {name: v,  position: [0, 0, 0, 0, 0, 0],                species: [Yb, Ca]}   # list = species choices
+  - {name: bc, position: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5],    species: Cd}
+windows:
+  shape: canonical        # canonical | sphere | custom
+  boundary: auto          # auto (move singular shifts to the most symmetric neighbouring chamber) | generic | open | closed
+  scale: {v: [0.6, 1.0], bc: [0.8, 1.6]}
+orders: ["1/1", "2/1"]
+cell: primitive           # primitive (smaller, for DFT) | conventional (cubic)
+phason: {n_shifts: 4, mode: random, seed: 0, symmetric: 3}   # symmetric: keep the 3 most symmetric non-singular shifts of a {0,¼,½,¾}^3 scan
+constraints:
+  density: [0.005, 0.10]                  # atoms/Å^3, QC-limit (prefilter) and per structure
+  min_distance: {default: 2.6, Yb-Yb: 3.3, Ca-Ca: 3.3}
+  max_atoms: 400
+  reject_singular: false
+sampling: {method: lhs, n: 12, seed: 0}

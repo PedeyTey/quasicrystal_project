@@ -1,0 +1,35 @@
+# Tsai-type cluster skeleton from the hyperlattice alone (no CIF).
+# Cluster centres sit on body-centre (B) points; their OD is the set of B points
+# whose complete rhombic-triacontahedron (RTH) shell of tile vertices exists
+# (= the triacontahedron scaled by 1/τ²). `od: qc` uses that quasicrystal-level OD
+# in every approximant (the 1/1's phason strain makes the exact tiling condition
+# impossible). Shells are n-D offsets from the centre, expanded into their orbits;
+# find candidates with:  qcgen examples/tsai_cluster_skeleton.yaml --shells 0.5,0.5,0.5,0.5,0.5,0.5
+# Illustrative: the inner Cd4 tetrahedron, Cd20 dodecahedron and Cd30
+# icosidodecahedron are not included; validate shells against a CIF.
+hyperlattice: {preset: icosahedral, centering: P, a_nd: 8.0}
+decoration:
+  mode: dual
+  types: {}                                # add V/E/... here to fill the glue between clusters
+  clusters:
+    - name: tsai
+      centre: [0.5, 0.5, 0.5, 0.5, 0.5, 0.5]
+      od: qc
+      requires:                            # orbit representatives: 20 + 12 RTH vertices
+        - [-0.5, -0.5, -0.5, -0.5, -0.5, 0.5]
+        - [-0.5, -0.5, -0.5, -0.5, -0.5, -0.5]
+      species: null                        # empty centre (ghost, removed after generation)
+      scale: 1.0
+      clear_radius: 7.0                    # remove tiling atoms inside the cluster (if types are occupied)
+      shells:
+        - {name: ico,  offset: [1, 0, 0, 0, 0, 0],                  species: Yb}   # 12 at 5.66 Å
+        - {name: rth3, offset: [-0.5, -0.5, -0.5, -0.5, -0.5, 0.5], species: Cd}   # 20 at 8.33 Å
+        - {name: rth5, offset: [-0.5, -0.5, -0.5, -0.5, -0.5, -0.5], species: Cd}  # 12 at 9.15 Å
+        - {name: rthE, offset: [-0.5, -0.5, -0.5, -0.5, -0.5, 0.0], species: Cd}   # 60 at 8.28 Å (RTH edge midpoints)
+windows: {boundary: auto}
+orders: ["1/1", "2/1"]
+phason: {n_shifts: 0, symmetric: 2, cluster_centred: true}
+constraints:
+  min_distance: {default: 2.6, Yb-Yb: 3.3}
+  max_atoms: 800
+sampling: {n: 1}
