@@ -27,7 +27,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import numpy as np
 
 from .approximant import Approximant
-from .generate import expected_count, generate, selection, window_margin
+from .generate import PerpTable, expected_count, generate, selection, window_margin
 from .sites import SiteClass
 from .window import SINGULAR_TOL, Window
 
@@ -87,16 +87,21 @@ def desingularize(approx: Approximant, sites: Sequence[SiteClass], species: Dict
 
     size = min(w.size for w in windows.values())
     n_exp = expected_count(approx, sites, windows)
+    span = float(np.min(np.linalg.norm(Q, axis=0)))          # shortest period vector length
+    # all margins / chamber keys below are for γ within span of g0: enumerate the grid once
+    tab = PerpTable(approx, sites, windows, g0, 2.05 * span + 1e-3 * size)
+    marg = lambda g: tab.margin(g) if tab.covers(g) else window_margin(approx, sites, windows, g)
+    sel = lambda g: tab.selection(g) if tab.covers(g) else selection(approx, sites, windows, g)
     cache: Dict[tuple, Tuple[int, Optional[str], int]] = {}
     best = None
     for d in _directions(approx, windows, n_random, seed):
         for eps in (1e-5, 1e-4):
             g = g0 + eps * size * d
-            if window_margin(approx, sites, windows, g)[0] > 10 * SINGULAR_TOL:
+            if marg(g)[0] > 10 * SINGULAR_TOL:
                 break
         else:
             continue                      # direction runs along a chamber wall
-        key = selection(approx, sites, windows, g)
+        key = sel(g)
         if key not in cache:
             atoms, _ = generate(approx, sites, species, windows, shift=np.linalg.solve(Q, g),
                                 diagnose_singular=False)
@@ -111,23 +116,22 @@ def desingularize(approx: Approximant, sites: Sequence[SiteClass], species: Dict
 
     _, d, eps, key, sg, n, order = best
     # walk along d while staying in the same chamber, then take the midpoint
-    span = float(np.min(np.linalg.norm(Q, axis=0)))          # shortest period vector length
     lo, hi = eps * size, eps * size
-    while hi < span and selection(approx, sites, windows, g0 + 2 * hi * d) == key:
+    while hi < span and sel(g0 + 2 * hi * d) == key:
         hi *= 2
     hi = min(2 * hi, span)
     for _ in range(30):
         mid = 0.5 * (lo + hi)
-        if selection(approx, sites, windows, g0 + mid * d) == key:
+        if sel(g0 + mid * d) == key:
             lo = mid
         else:
             hi = mid
     t = 0.5 * lo
     g = g0 + t * d
-    m1, _ = window_margin(approx, sites, windows, g)
-    if selection(approx, sites, windows, g) != key or m1 < 10 * SINGULAR_TOL:
+    m1, _ = marg(g)
+    if sel(g) != key or m1 < 10 * SINGULAR_TOL:
         t, g = eps * size, g0 + eps * size * d                 # fall back to the small step
-        m1, _ = window_margin(approx, sites, windows, g)
+        m1, _ = marg(g)
     u_new = np.linalg.solve(Q, g)
     return u_new, dict(desingularized=True, shift_requested=u.tolist(), direction=d.tolist(),
                        step=float(t), n_boundary_before=nb0, window_margin=m1,
@@ -146,9 +150,12 @@ def symmetric_shifts(approx: Approximant, sites: Sequence[SiteClass], species: D
     from .checks import group_duplicates
     k = approx.Q.shape[0]
     found, structs = [], []
+    Q = approx.Q
+    tab = PerpTable(approx, sites, windows, Q @ np.full(k, 0.5),
+                    0.5 * float(np.sum(np.linalg.norm(Q, axis=0))) * 1.01)
     for u in itertools.product(np.arange(denominator) / denominator, repeat=k):
         u = np.array(u, float)
-        m, _ = window_margin(approx, sites, windows, approx.Q @ u)
+        m, _ = tab.margin(Q @ u)
         if m < SAFE_MARGIN:
             continue
         atoms, _ = generate(approx, sites, species, windows, shift=u, diagnose_singular=False)

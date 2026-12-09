@@ -633,6 +633,38 @@ def _link_geometry(lattice: HyperLattice, G: np.ndarray) -> dict:
     return dict(b=axes([1, -1, 0, 0, 0, 0]), c=axes([-0.5] * 5 + [0.5]), len_b=B_LINK * a_R, len_c=C_LINK * a_R)
 
 
+def _centre_neighbours(atoms, ci, cutoff: float) -> dict:
+    """{centre index: vectors (all periodic images) to the other centres within cutoff}.
+
+    Built on a structure holding only the centres, so a long cutoff stays cheap (the full
+    structure with a 17 Å cutoff dominated ``finalize``)."""
+    from ase import Atoms
+    from ase.neighborlist import neighbor_list
+    if not len(ci):
+        return {}
+    sub = Atoms(["X"] * len(ci), positions=atoms.positions[ci], cell=atoms.cell, pbc=atoms.pbc)
+    I, D = neighbor_list("iD", sub, cutoff)
+    return {int(c): D[I == k] for k, c in enumerate(ci)}
+
+
+def _within_of(atoms, ci, r: float) -> np.ndarray:
+    """Mask of atoms within r (periodic) of any of the atoms ``ci``."""
+    from scipy.spatial import cKDTree
+    out = np.zeros(len(atoms), bool)
+    if not len(ci) or not len(atoms):
+        return out
+    frac = atoms.get_scaled_positions() % 1.0
+    cell = np.array(atoms.cell)
+    # periodic images of the centres that can reach the cell
+    reps = [np.ceil(r / (abs(np.linalg.det(cell)) / np.linalg.norm(np.cross(cell[(k + 1) % 3], cell[(k + 2) % 3]))))
+            for k in range(3)]
+    shifts = np.array(np.meshgrid(*[np.arange(-int(n), int(n) + 1) for n in reps], indexing="ij")).reshape(3, -1).T
+    C = ((frac[ci][:, None, :] + shifts[None]) .reshape(-1, 3)) @ cell
+    tree = cKDTree(C)
+    d, _ = tree.query(frac @ cell, distance_upper_bound=r)
+    return d < r
+
+
 def apply_link_conditions(atoms, groups: List[SiteGroup], tol_len: float = 0.06, tol_deg: float = 12.0,
                           tol_pos: float = 0.05):
     """Remove conditioned shell atoms that no cluster claims.
@@ -671,9 +703,7 @@ def apply_link_conditions(atoms, groups: List[SiteGroup], tol_len: float = 0.06,
         if not geo or not any(g.info.get("link") is not None for g in shells):
             continue
         ci = np.where(labels == f"{name}.centre")[0]
-        I, J, Dv = neighbor_list("ijD", atoms, 1.08 * geo["len_b"])
-        cc = np.isin(I, ci) & np.isin(J, ci)
-        nbr = {c: Dv[cc & (I == c)] for c in ci}
+        nbr = _centre_neighbours(atoms, ci, 1.08 * geo["len_b"])
 
         def linked(c, u, cond):
             t, when, rank = (tuple(cond) + (0,))[:3]
@@ -886,12 +916,16 @@ def variants_from_spec(raw: dict, lattice: HyperLattice) -> List[Dict[str, Dict[
         return out
     rng = np.random.default_rng(int(vs.get("seed", 0)))
     m = int(vs.get("min_per_option", 1))
-    for a, s in enumerate(sizes):                   # coverage: every option of every axis ≥ m times
-        for k in range(s):
-            for _ in range(m):
-                idx = [int(rng.integers(n)) for n in sizes]
-                idx[a] = k
-                add(idx)
+    # coverage, all axes at once: variant j takes option perm_a[j mod size_a] of every axis a, so every
+    # option appears ≥ m times after max(sizes)·m variants (not sum(sizes)·m); max stays a hard cap
+    perms = [rng.permutation(s) for s in sizes]
+    n_cov = max(sizes) * m
+    if n_cov > cap:
+        import warnings
+        warnings.warn(f"variant_sampling.max = {cap} < {n_cov} needed to cover every option "
+                      f"{m}× (largest axis has {max(sizes)} options); coverage is incomplete")
+    for j in range(min(n_cov, cap)):
+        add([int(p[j % len(p)]) for p in perms])
     tries = 0
     while len(out) < cap and tries < 50 * cap:
         add([int(rng.integers(n)) for n in sizes])
@@ -1013,19 +1047,17 @@ def finalize(atoms, groups: List[SiteGroup]):
             # cluster linkage counts per centre: a (5-fold, a_R), c (3-fold), b (2-fold)
             a_R = geo["len_c"] / C_LINK
             ci = np.where(centres)[0]
-            ii, jj, dd = neighbor_list("ijd", atoms, 1.08 * geo["len_b"])
-            m = np.isin(ii, ci) & np.isin(jj, ci)
+            nb = _centre_neighbours(atoms, ci, 1.08 * geo["len_b"])
+            dd = np.concatenate([np.linalg.norm(v, axis=1) for v in nb.values()]) if nb else np.zeros(0)
             links = {}
             for t, L in (("a", a_R), ("c", geo["len_c"]), ("b", geo["len_b"])):
-                links[t] = round(float(np.sum(np.abs(dd[m] - L) < 0.06 * L)) / len(ci), 3)
-            short = float(np.sum(dd[m] < 0.94 * geo["len_c"])) / len(ci)
+                links[t] = round(float(np.sum(np.abs(dd - L) < 0.06 * L)) / len(ci), 3)
+            short = float(np.sum(dd < 0.94 * geo["len_c"])) / len(ci)
             links["short"] = round(short - links["a"], 3)
             info.setdefault("cluster_links", {})[name] = links
             info.setdefault("cluster_density", {})[name] = float(len(ci) / abs(atoms.cell.volume))
         if r > 0 and centres.any():
-            i, j = neighbor_list("ij", atoms, r)
-            hit = centres[i] & ~in_cluster[j]
-            remove[j[hit]] = True
+            remove |= _within_of(atoms, np.where(centres)[0], r) & ~in_cluster
     syms = np.array(atoms.get_chemical_symbols())
     remove |= syms == GHOST
     info["n_cleared"] = int((remove & (syms != GHOST)).sum())

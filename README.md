@@ -420,7 +420,7 @@ pytest -q                    # + slow literature benchmarks (~15 min; need bench
 
 ## Command line
 ```bash
-qcgen spec.yaml --out DIR            # generate; writes DIR/structures/*.extxyz and DIR/candidates.json
+qcgen spec.yaml --out DIR [--jobs N] # generate (N parallel variant workers); writes DIR/structures/*.extxyz and DIR/candidates.json
 qcgen spec.yaml --out DIR --screen   # also relax + rank (spec: screening); writes structures_relaxed/
 qcgen spec.yaml --variants           # list decoration variants (sub-orbit choices, radii) and shell sizes
 qcgen spec.yaml --dry-run            # sample + prefilter only, print expected atom counts
@@ -499,6 +499,20 @@ Steps 1–3 run once per decoration variant.
 
 4. **Deduplication** with StructureMatcher across all variants (rejected as `duplicate_of`).
 5. **Screening** (`--screen` only): relax, then formation energy, hull distance and rank as descriptors. Nothing is dropped.
+
+## Running large sets (performance)
+- **Parallel variants:** `qcgen spec.yaml --out DIR --jobs N`, or `parallel: {n_jobs: N}` in the spec. The default is `$SLURM_CPUS_PER_TASK`, else 1. Decoration variants run in N worker processes (fork). Set `OMP_NUM_THREADS=1` so NumPy does not oversubscribe the cores.
+- **Progress and partial results:**
+  - Each finished variant prints one line (variant, generated, accepted, seconds).
+  - Its accepted structures are written to `DIR/structures/` immediately, and its records appended to `DIR/candidates.partial.jsonl`. A job killed by a time limit keeps everything finished so far.
+  - At the end, duplicates across variants are removed (their files deleted; the records keep `duplicate_of`), then `candidates.json` and `series.json` are written and the partial file is removed.
+- **Cost per structure** (i-YbCd, one variant, order and shift):
+  - 1/1: about 6 s;
+  - 2/1: about 40 s;
+  - the main cost is the desingularization chamber search, i.e. building and symmetry-checking each candidate chamber.
+  - Window margins and chamber keys come from a cached table of perpendicular coordinates (`generate.PerpTable`); cluster neighbour lists use only the cluster centres.
+- **Login nodes** may limit CPU time per process (20 min on our cluster). Run real sets as Slurm jobs with `--cpus-per-task=N` and `qcgen ... --jobs N`.
+- **`decoration.variant_sampling.max`** is a hard cap. Coverage of every option needs only (largest axis) × `min_per_option` variants; a warning is printed if `max` is smaller.
 
 ## Outputs
 `DIR/structures/<order>_s<scale>_c<species>_p<shift>.extxyz`, with per-atom arrays:

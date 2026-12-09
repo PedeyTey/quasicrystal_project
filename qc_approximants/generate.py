@@ -66,6 +66,96 @@ def window_margin(approx: Approximant, sites: Sequence[SiteClass], windows: Dict
     return margin, n_bd
 
 
+class PerpTable:
+    """Perpendicular coordinates of every candidate hyperlattice point, enumerated once.
+
+    For shifts γ within ``radius`` of ``gamma_ref``, window margins and chamber keys follow
+    from the stored table instead of re-enumerating the grid of every site class per γ
+    (``phason.desingularize`` and ``phason.symmetric_shifts`` query many γ). A KD-tree over
+    the points relative to their window centres restricts each query to points within
+    reach of their window (circumradius + 5 % of its size), so the cost per query scales
+    with the number of accepted points, not with the table size. Margins are exact up to
+    that 5 % reach (larger margins are only reported as larger), which is all the callers
+    need (they compare against SINGULAR_TOL-scale thresholds).
+    """
+
+    REACH = 0.05
+
+    def __init__(self, approx: Approximant, sites: Sequence[SiteClass], windows: Dict[str, Window],
+                 gamma_ref, radius: float):
+        from scipy.spatial import cKDTree
+        self.gamma_ref = np.asarray(gamma_ref, float)
+        self.radius = float(radius)
+        Ys, cidx, self.windows = [], [], []
+        for s in sites:
+            w = windows[s.name]
+            for t in approx.lattice.translations():
+                _, y = _grid_points(approx, s.position + t, w, self.gamma_ref,
+                                    pad=self.radius + self.REACH * w.size)
+                Ys.append(y + self.gamma_ref)                   # γ-independent perp coordinates
+                cidx.append(np.full(len(y), len(self.windows)))
+                self.windows.append(w)
+        dim = approx.Q.shape[0]
+        self.Y = np.vstack(Ys) if Ys else np.zeros((0, dim))
+        self.cidx = np.concatenate(cidx).astype(int) if cidx else np.zeros(0, int)
+        lo_hi = [w.bounding_box() for w in self.windows]
+        mid = np.array([(b[0] + b[1]) / 2 for b in lo_hi]) if lo_hi else np.zeros((0, dim))
+        self.reach = np.array([np.linalg.norm(b[1] - b[0]) / 2 + self.REACH * w.size
+                               for b, w in zip(lo_hi, self.windows)]) if lo_hi else np.zeros(0)
+        self.sizes = np.array([w.size for w in self.windows])
+        self._Z = self.Y - mid[self.cidx] if len(self.Y) else self.Y
+        self._tree = cKDTree(self._Z) if len(self._Z) else None
+        self._rmax = float(self.reach.max()) if len(self.reach) else 0.0
+        # stacked half-spaces (a·y + b ≤ 0 inside) of the polytope windows, padded with b = -inf
+        from .window import PolytopeWindow
+        self._poly = np.array([isinstance(w, PolytopeWindow) for w in self.windows], bool)
+        H = [w.halfspaces() if isinstance(w, PolytopeWindow) else np.zeros((0, dim + 1)) for w in self.windows]
+        kmax = max([len(h) for h in H] + [1])
+        self._A = np.zeros((len(H), kmax, dim))
+        self._B = np.full((len(H), kmax), -np.inf)
+        for i, h in enumerate(H):
+            self._A[i, :len(h)] = h[:, :-1]
+            self._B[i, :len(h)] = h[:, -1]
+
+    def covers(self, gamma) -> bool:
+        return float(np.linalg.norm(np.asarray(gamma, float) - self.gamma_ref)) <= self.radius
+
+    def _near(self, gamma):
+        """Indices of points within reach of their window, and their signed distances."""
+        g = np.asarray(gamma, float)
+        if self._tree is None:
+            return np.zeros(0, int), np.zeros(0)
+        idx = np.asarray(self._tree.query_ball_point(g, self._rmax, return_sorted=False), int)
+        if not len(idx):
+            return idx, np.zeros(0)
+        c = self.cidx[idx]
+        keep = np.einsum("ij,ij->i", self._Z[idx] - g, self._Z[idx] - g) <= self.reach[c] ** 2
+        idx, c = idx[keep], c[keep]
+        y = self.Y[idx] - g
+        sd = np.empty(len(idx))
+        pm = self._poly[c]
+        if pm.any():
+            cc = c[pm]
+            sd[pm] = np.max(np.einsum("nkd,nd->nk", self._A[cc], y[pm]) + self._B[cc], axis=1)
+        for k in np.unique(c[~pm]):                       # non-polytope windows (spheres)
+            m = c == k
+            sd[m] = self.windows[k].signed_distance(y[m])
+        return idx, sd
+
+    def margin(self, gamma) -> Tuple[float, int]:
+        """``window_margin`` for γ inside the covered region (exact below the 5 % reach)."""
+        idx, sd = self._near(gamma)
+        if not len(idx):
+            return float(self.REACH), 0
+        rel = np.abs(sd) / self.sizes[self.cidx[idx]]
+        return float(min(rel.min(), self.REACH)), int(np.sum(rel < SINGULAR_TOL))
+
+    def selection(self, gamma) -> bytes:
+        """Chamber key: indices of the candidate points strictly inside their window."""
+        idx, sd = self._near(gamma)
+        return np.sort(idx[sd < 0]).tobytes()
+
+
 def boundary_points(approx: Approximant, sites: Sequence[SiteClass], windows: Dict[str, Window],
                     gamma: np.ndarray) -> int:
     """Number of hyperlattice points per primitive cell on a window boundary."""

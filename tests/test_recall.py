@@ -52,3 +52,16 @@ def test_overlapping_full_orbit_is_impossible():
     import pytest
     with pytest.raises(ValueError, match="overlapping shell atoms"):
         load_spec(tsai_spec(8.045, links=None, yields=None, min_separation=None))
+
+
+def test_parallel_matches_serial(tmp_path):
+    """Variants in worker processes give the same candidates as serially; output is written per
+    variant and the partial index is removed at the end."""
+    spec = _cluster_spec(min_separation=[None, 8.9])
+    a = run(load_spec(spec), tmp_path / "serial", verbose=False, n_jobs=1)
+    b = run(load_spec(spec), tmp_path / "par", verbose=False, n_jobs=2)
+    key = lambda recs: sorted((r["id"], r.get("formula"), r["accepted"]) for r in recs)
+    assert key(a) == key(b)
+    assert not (tmp_path / "par" / "candidates.partial.jsonl").exists()
+    files = {p.name for p in (tmp_path / "par" / "structures").glob("*.extxyz")}
+    assert files == {f"{r['id']}.extxyz" for r in b if r["accepted"]}      # duplicates' files removed

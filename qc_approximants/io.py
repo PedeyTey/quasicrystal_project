@@ -75,28 +75,99 @@ def load_spec(path_or_dict) -> Spec:
     )
 
 
-def run(spec: Spec, out_dir=None, dry_run: bool = False, verbose: bool = True, return_structures: bool = False):
+_POOL_SPEC = None          # inherited by forked workers (SiteGroups hold closures: not picklable)
+
+
+def _variant_job(vi: int):
+    label, choice, groups = _POOL_SPEC.variants[vi]
+    t = time.time()
+    sub = Spec(**{**_POOL_SPEC.__dict__, "groups": groups, "variants": []})
+    recs, structs = _run_one(sub, False)
+    return vi, recs, structs, time.time() - t
+
+
+def n_jobs_default(spec: "Spec") -> int:
+    """Worker processes: spec ``parallel.n_jobs``, else $SLURM_CPUS_PER_TASK, else 1."""
+    import os
+    n = (spec.raw.get("parallel") or {}).get("n_jobs") or os.environ.get("SLURM_CPUS_PER_TASK") or 1
+    return max(1, int(n))
+
+
+def run(spec: Spec, out_dir=None, dry_run: bool = False, verbose: bool = True, return_structures: bool = False,
+        n_jobs: Optional[int] = None):
     """Generate all candidates of all decoration variants; dedupe across variants.
 
-    Returns the index records (also written to candidates.json), or
-    (records, structures) with ``return_structures`` (structures[i] belongs to
-    records[i]; used by ``screen``).
+    Variants run in ``n_jobs`` worker processes (default: ``n_jobs_default``). Each finished
+    variant prints one progress line and, with ``out_dir``, its accepted structures are
+    written immediately (``structures/``) and its records appended to
+    ``candidates.partial.jsonl``, so a job that is killed keeps what it produced. At the
+    end duplicates across variants are removed (their files deleted, records kept with
+    ``duplicate_of``) and ``candidates.json`` / ``series.json`` are written.
+
+    Returns the index records, or (records, structures) with ``return_structures``.
     """
+    global _POOL_SPEC
     t0 = time.time()
     variants = spec.variants or [("base", {}, spec.groups)]
-    records, structures = [], []
-    for vi, (label, choice, groups) in enumerate(variants):
-        sub = Spec(**{**spec.__dict__, "groups": groups, "variants": []})
-        recs, structs = _run_one(sub, dry_run)
+    nv = len(variants)
+    n_jobs = n_jobs_default(spec) if n_jobs is None else max(1, int(n_jobs))
+    out = Path(out_dir) if (out_dir is not None and not dry_run) else None
+    if out is not None:
+        (out / "structures").mkdir(parents=True, exist_ok=True)
+        partial = out / "candidates.partial.jsonl"
+        partial.unlink(missing_ok=True)
+    if verbose:
+        print(f"[qc_approximants] {nv} decoration variant(s), {len(spec.orders)} order(s), "
+              f"{n_jobs} worker(s)", flush=True)
+
+    per_variant = {}
+
+    def collect(vi, recs, structs, sec):
+        label = variants[vi][0]
         for r in recs:
             r["variant"] = label
             r["variant_index"] = vi
             r["series_id"] = series_id(label + (f"|{r['substitution']}" if r.get("substitution") else ""),
                                        r.get("scales", {}), r.get("species", {}))
-            if len(variants) > 1:
+            if nv > 1:
                 r["id"] = r.get("id", "") + f"_v{vi:03d}"
-        records += recs
-        structures += structs
+        if out is not None:
+            with open(out / "candidates.partial.jsonl", "a") as f:
+                for rec, atoms in zip(recs, structs):
+                    if rec.get("accepted"):
+                        pth = out / "structures" / f"{rec['id']}.extxyz"
+                        atoms.info.update({k: v for k, v in rec.items() if isinstance(v, (str, int, float))})
+                        write(pth, atoms, format="extxyz")
+                        rec["path"] = str(pth.resolve())
+                    f.write(json.dumps(rec, default=_json_default) + "\n")
+        per_variant[vi] = (recs, structs)
+        if verbose:
+            acc = sum(bool(r.get("accepted")) for r in recs)
+            print(f"[qc_approximants] {len(per_variant)}/{nv} v{vi:03d} {label}: {len(recs)} generated, "
+                  f"{acc} accepted ({sec:.0f} s; {time.time() - t0:.0f} s total)", flush=True)
+
+    if dry_run or n_jobs == 1 or nv == 1:
+        for vi, (label, choice, groups) in enumerate(variants):
+            t = time.time()
+            sub = Spec(**{**spec.__dict__, "groups": groups, "variants": []})
+            recs, structs = _run_one(sub, dry_run)
+            collect(vi, recs, structs, time.time() - t)
+    else:
+        import multiprocessing as mp
+        _POOL_SPEC = spec
+        try:
+            ctx = mp.get_context("fork")
+            with ctx.Pool(min(n_jobs, nv)) as pool:
+                for vi, recs, structs, sec in pool.imap_unordered(_variant_job, range(nv)):
+                    collect(vi, recs, structs, sec)
+        finally:
+            _POOL_SPEC = None
+
+    records, structures = [], []
+    for vi in range(nv):
+        r, st = per_variant[vi]
+        records += r
+        structures += st
 
     if not dry_run:
         ok = [i for i, r in enumerate(records) if r["accepted"]]
@@ -107,27 +178,22 @@ def run(spec: Spec, out_dir=None, dry_run: bool = False, verbose: bool = True, r
                 records[i]["accepted"] = False
                 records[i]["duplicate_of"] = records[j]["id"]
                 records[i]["reasons"].append("duplicate")
+                if records[i].get("path"):
+                    Path(records[i].pop("path")).unlink(missing_ok=True)
     n_gen = len(structures)
 
-    if out_dir is not None and not dry_run:
-        out = Path(out_dir)
-        (out / "structures").mkdir(parents=True, exist_ok=True)
-        for rec, atoms in zip(records, structures):
-            if rec["accepted"]:
-                p = out / "structures" / f"{rec['id']}.extxyz"
-                atoms.info.update({k: v for k, v in rec.items() if isinstance(v, (str, int, float))})
-                write(p, atoms, format="extxyz")
-                rec["path"] = str(p.resolve())
+    if out is not None:
         with open(out / "series.json", "w") as f:
             json.dump(series_index(records), f, indent=1, default=_json_default)
         with open(out / "candidates.json", "w") as f:
-            json.dump(dict(spec=spec.raw, n_variants=len(variants), n_generated=n_gen,
+            json.dump(dict(spec=spec.raw, n_variants=nv, n_generated=n_gen,
                            n_accepted=sum(r.get("accepted", False) for r in records),
-                           seconds=round(time.time() - t0, 2), candidates=records), f, indent=1,
+                           seconds=round(time.time() - t0, 2), n_jobs=n_jobs, candidates=records), f, indent=1,
                       default=_json_default)
+        (out / "candidates.partial.jsonl").unlink(missing_ok=True)
     if verbose:
         acc = sum(r.get("accepted", False) for r in records)
-        print(f"[qc_approximants] {len(variants)} decoration variant(s); {n_gen} generated, {acc} accepted "
+        print(f"[qc_approximants] {nv} decoration variant(s); {n_gen} generated, {acc} accepted "
               f"({time.time() - t0:.1f} s)", flush=True)
     return (records, structures) if return_structures else records
 

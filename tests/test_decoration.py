@@ -1,4 +1,5 @@
 """Hyperlattice-only decorations: dual-face ODs, points, clusters, symmetry tools."""
+from pathlib import Path
 import numpy as np
 import pytest
 
@@ -153,7 +154,7 @@ def test_shell_census_finds_yb_icosahedron():
 
 
 def test_tsai_skeleton_example():
-    recs = run(load_spec("examples/tsai_cluster_skeleton.yaml"), None, verbose=False)
+    recs = run(load_spec(str(Path(__file__).resolve().parents[1] / "examples" / "tsai_cluster_skeleton.yaml")), None, verbose=False)
     acc = {(r["order"], r["spacegroup"], r["formula"]) for r in recs if r["accepted"]}
     assert ("1/1", "Im-3 (204)", "Cd50Yb12") in acc                 # bcc clusters, Yb24 per cube
     assert any(o == "2/1" and sg == "Pa-3 (205)" and "Yb96" in f for o, sg, f in acc)   # 8 clusters

@@ -21,6 +21,9 @@ def main(argv=None):
     p.add_argument("--out", default="qcgen_out", help="output directory")
     p.add_argument("--dry-run", action="store_true",
                    help="only sample and prefilter; print expected atom counts")
+    p.add_argument("--jobs", type=int, default=None,
+                   help="worker processes for decoration variants (default: spec parallel.n_jobs, "
+                        "else $SLURM_CPUS_PER_TASK, else 1)")
     p.add_argument("--screen", action="store_true",
                    help="relax and rank the candidates with the spec's screening calculator")
     p.add_argument("--variants", action="store_true", help="list the decoration variants and exit")
@@ -62,7 +65,7 @@ def main(argv=None):
                   f"E_hull={r['e_above_hull']:7.4f} {r['variant']}")
         print(f"→ {a.out}/candidates.json")
         return
-    recs = run(spec, None if a.dry_run else a.out, dry_run=a.dry_run)
+    recs = run(spec, None if a.dry_run else a.out, dry_run=a.dry_run, n_jobs=a.jobs)
     if a.dry_run:
         for r in recs[:50]:
             print(f"{r['order']:>5s}  scales={ {k: round(v, 3) for k, v in r['scales'].items()} }  "
